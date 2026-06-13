@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calzado - Gestión de Producción</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
+    <script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <style>
+        @media print {
+            .no-print { display: none !important; }
+            body:not(.printing-catalog) * { visibility: hidden; }
+            body.printing-catalog * { visibility: hidden; }
+            body.printing-catalog #cat-print, body.printing-catalog #cat-print * { visibility: visible !important; }
+            body.printing-catalog #cat-print { position: fixed; top: 0; left: 0; width: 100%; background: #fff; padding: 12px; }
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in { animation: fadeIn 0.25s ease-out forwards; }
+    </style>
+</head>
+<body class="bg-gray-100">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        const { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } = Recharts;
+
+        // Persistencia local en navegador para Tiiny.host
+        window.storage = {
+            get: async (key) => {
+                const item = localStorage.getItem(key);
+                return item ? { value: item } : null;
+            },
+            set: async (key, value) => {
+                localStorage.setItem(key, value);
+            },
+            delete: async (key) => {
+                localStorage.removeItem(key);
+            }
+        };
+
+        const NAV = "#1a3a5c"; 
+        const EC = {
+            "Pendiente": "bg-yellow-100 text-yellow-800 border-yellow-300",
+            "En proceso": "bg-blue-100 text-blue-800 border-blue-300",
+            "Completado": "bg-green-100 text-green-800 border-green-300",
+            "Cancelado": "bg-red-100 text-red-800 border-red-300",
+        };
+        const EMPTY_PED = { id: "", fecha: new Date().toISOString().split("T")[0], sem: "", modelo: "", cod: "", color: "", dbRowId: "", doc: "", pares: "", talla: "", cliente: "", estado: "Pendiente" };
+        const DEF_COLS = [
+            { key: "codigo", label: "CÓDIGO" }, { key: "modelo", label: "MODELO" }, { key: "color", label: "COLOR" },
+            { key: "talla", label: "TALLA" }, { key: "tipo", label: "TIPO" }, { key: "linea", label: "LÍNEA" }, { key: "suela", label: "SUELA" },
+        ];
+
+        // Cálculo dinámico de la semana de producción del año
+        const getWeek = dateStr => {
+            if (!dateStr) return "";
+            try {
+                const d = new Date(dateStr + "T12:00:00");
+                d.setDate(d.getDate() + 3 - (d.getDay() + 6) % 7);
+                const y = new Date(d.getFullYear(), 0, 4);
+                return 1 + Math.round(((d - y) / 86400000 - 3 + (y.getDay() + 6) % 7) / 7);
+            } catch { return ""; }
+        };
+
+        // Catálogo maestro precargado
+        const SR = [
+            ["63356","START TEJIDO","VERDE AGUA ROSADO BEBE","23/28","NIÑOS HOMBRE","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["3DSERV01","SERVICIO 3D","PLATA RATA ROJO","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["ADI02G-1","ADI 02","NEGRO RATA PLANTA NEGRO","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C10201102","JOGGER 01","AZUL MARINO ROJO PLOMO","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C10801101","FUTURE 01","AM. LIMON NEGRO BLANCO","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C11801102","BR BOOST 01","NEGRO ROJO PLANTA ZERO","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C12501101","FLYKNIT 01","BLANCO NARANJA","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C12502101","MESSI","BLANCO CELESTE DORADO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C12503101","SPIRAL","BLANCO ROJO PLATA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C12504101","LUNATICO","NEGRO DORADO BLANCO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C12801101","URBAN ESCOLAR RAYAS 2023","BLANCO PLATA","39/42","CABALLERO","Microfibra/Escolar","DEPORTIVO CAUCHO"],
+            ["C13101101","BOUNCE","NEGRO PLATA","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C13801101","GLOW 2024","NEGRO PLOMO BLANCO","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C14101101","XZOOM 2024","BLANCO AM. LIMON NG","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C20209101","ADI09","NEGRO PIPA BLANCO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C20214147","ADI 14","NEGRO VERDE MILITAR","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C20219101","ADI 19","PLATA NEGRO ADI","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C20608101","COLORS CHIMPUN 2023","VERDE AGUA NEGRO NRJ","39/42","CABALLERO","Deportivas/chimpun","MERCURY"],
+            ["C20802101","D4 02","NEGRO ROJO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C20803101","SPEED03","BLANCO NEGRO NARANJA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C20804103","SOCCER 04","NEGRO AZULINO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21204101","REACTIVE 04","PLATA MORADO-NRJ","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21205101","REACTIVE 05","NEGRO ROJO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21401101","ZOOM 01","NEGRO RATA PLATA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21402102","ZOOM 02","NEGRO RATA PLATA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21601101","ULTRA 01","PLATA NEGRO NARANJA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21605102","ZOOM 05","NEGRO RATA NARANJA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21607101","REACTIVE 07","NEGRO RATA NARANJA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21608101","ZOOM 08","AZUL MARINO AZULINO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21609101","ZOOM 09","NEGRO PLATA NRJ","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C216R2101","ZOOM R2","AZUL MORADO NRJ","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21803101","PEGASO 03","PLATA NEGRO TURQUESA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C21804101","RACE 01","NEGRO ROJO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22501101","CONTROL 01","BLANCO ROJO NEGRO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22502101","BXT AIR 01","AM.LIMON NRJ-NG","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22504101","ALFA","AM.LIMON FUCSIA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22509101","PREDILECTO 09 EN","NEGRO CHICLE","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22510101","FAST 10","BLANCO ROJO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22511101","POWER 2024","BLANCO NRJ NEGRO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22512101","GOLDEN 2024","AZULINO DORADO BLANCO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22513102","TOUCH","BLANCO AZUL MARINO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22514101","B60","AMARILLO LIMON AZUL NRJ","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22516101","ASSAULT","AM. LIMON AZULINO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C22701101","SPIDER 01","PLATA ROJO ENTERO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C32201102","TRECKING","AZUL MARINO PLATA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C33301101","TRAIL","NEGRO NRJ","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C23701101","GOLDEN -FUTSAL 2024","AZULINO DORADO BLANCO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C24501101","PANTHER","BLANCO CELESTE DORADO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C24502101","ABSOLUTE","VERDE MZ AZUL PLATA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C32501101","FULBITERA PHANTOM 01","BLANCO NEGRO ROJO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C32505101","NEW FLEX","AMARILLO LIMON NG","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C32506101","ADVANCE","BLANCO TURQUEZA NG","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C32507101","EVOLUTION","AMARILLO LIMON FUCSIA","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C32508101","SUPERFLY","BLANCO CELESTE DORADO","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["C33801101","MAX PLUS","BLANCO NEGRO AM.PATO","39/42","CABALLERO","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["C34502101","NEW BR6","BLANCO AZULINO NRJ/AM","39/42","CABALLERO","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["CK09","CHUNKY","NEGRO PALO ROSA MORADO","35/38","MEDIANO MUJER","","DEPORTIVO CAUCHO"],
+            ["D11102101","FLEX LITE 02","VIOLETA ROSADO","35/38","MEDIANO MUJER","","DEPORTIVO CAUCHO"],
+            ["D11601101","RAIN 2024","BLANCO ROSADO LILA","35/38","MEDIANO MUJER","Textil/Eva","DEPORTIVO CAUCHO"],
+            ["D11701101","CLASSIC SCHOOL SIN PICADO 2023","BLANCO PLATA","35/38","MEDIANO MUJER","Microfibra/Escolar","DEPORTIVO CAUCHO"],
+            ["D11702101","RUNNING","PLATA VERDE JADE","35/38","MEDIANO MUJER","","DEPORTIVO CAUCHO"],
+            ["D11904101","WONDER 04","BLANCO CELESTE PALO ROSA","35/38","MEDIANO MUJER","","DEPORTIVO CAUCHO"],
+            ["D12501101","PREDILECTO 09 M","NEGRO CHICLE","35/38","MEDIANO HOMBRE","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["D12503101","POWER 2024 M","BLANCO NRJ NEGRO","35/38","MEDIANO MUJER","Deportivas/Caucho","DEPORTIVO CAUCHO"],
+            ["D12602101","FORCE ONE ESCOLAR 2023","BLANCO PLATA","35/38","MEDIANO MUJER","Microfibra/Escolar","DEPORTIVO CAUCHO"],
+            ["D12803101","LEYDI ESCOLAR 2023","BLANCO PLATA","35/38","MEDIANO MUJER","Microfibra/Escolar","DEPORTIVO CAUCHO"],
+            ["D12902101","EVELYN 02","NEGRO PLATA","35/38","MEDIANO MUJER","","DEPORTIVO CAUCHO"],
+        ];
+        const SEED_DB = SR.map((r,i)=>({id:`seed_${i}`,codigo:r[0],modelo:r[1],color:r[2],talla:r[3],tipo:r[4],linea:r[5],suela:r[6],hasImage:false}));
+
+        const fmtD = d => { if (!d) return ""; const p = d.split("-"); return p.length===3 ? `${p[2]}/${p[1]}/${p[0]}` : d; };
+
+        function Badge({estado}){return <span className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${EC[estado]||""}`}>{estado}</span>;}
+
+        function ModeloAC({value,onChange,suggestions,onSelect,placeholder="Buscar modelo..."}){
+            const [open,setOpen]=useState(false);const ref=useRef();
+            const filt = suggestions.filter(s=>s.toLowerCase().includes(value.toLowerCase())).slice(0,12);
+            useEffect(()=>{const h=e=>{if(ref.current&&!ref.current.contains(e.target))setOpen(false);};document.addEventListener("mousedown",h);return()=>document.removeEventListener("mousedown",h);},[]);
+            return(<div ref={ref} className="relative">
+                <input value={value} onChange={e=>{onChange(e.target.value);setOpen(true);}} onFocus={()=>setOpen(true)} placeholder={placeholder}
+                    className="border border-gray-300 rounded px-2 py-1.5 w-full text-sm outline-none focus:ring-2 bg-white"/>
+                {open&&filt.length>0&&(<div className="absolute z-50 bg-white border border-gray-200 rounded-xl shadow-2xl w-full max-h-52 overflow-y-auto mt-1 top-full">
+                    {filt.map((m,i)=><div key={i} className="px-3 py-2 text-sm cursor-pointer hover:bg-blue-50 border-b border-gray-50 last:border-0" onMouseDown={()=>{onSelect(m);setOpen(false);}}>{m}</div>)}
+                </div>)}
+            </div>);
+        }
+
+        function ImgBox({rowId,hasImage,size=48,onClick}){
+            const [src,setSrc]=useState(null);
+            useEffect(()=>{
+                if(!hasImage||!rowId)return;
+                window.storage.get(`brix_img_${rowId}`).then(r=>{if(r)setSrc(r.value);}).catch(()=>{});
+            },[rowId,hasImage]);
+            return(<div style={{width:size,height:size}} className={`relative flex-shrink-0 ${onClick?"cursor-pointer group":""}`} onClick={onClick}>
+                {src?<img src={src} style={{width:size,height:size}} className="object-contain rounded animate-fade-in" alt=""/>
+                    :<div style={{width:size,height:size}} className="rounded bg-gray-100 flex flex-col items-center justify-center gap-0.5 border border-gray-200">
+                        <span style={{fontSize:size*0.4}} className="opacity-30">👟</span>
+                        {onClick&&<span style={{fontSize:9}} className="text-gray-400 font-bold">+ FOTO</span>}
+                    </div>}
+                {onClick&&<div className="absolute inset-0 rounded bg-black bg-opacity-0 group-hover:bg-opacity-40 flex items-center justify-center transition-all">
+                    <span style={{fontSize:size*0.35}} className="opacity-0 group-hover:opacity-100 text-white">{src?"🔄":"📷"}</span>
+                </div>}
+            </div>);
+        }
+
+        function compressImage(file,cb){
+            const r=new FileReader();
+            r.onload=ev=>{const img=new Image();img.onload=()=>{const MAX=500;let w=img.width,h=img.height;if(w>MAX||h>MAX){if(w/h>1){h=Math.round(h*MAX/w);w=MAX;}else{w=Math.round(w*MAX/h);h=MAX;}}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);cb(c.toDataURL('image/jpeg',0.78));};img.src=ev.target.result;};
+            r.readAsDataURL(file);
+        }
+
+        function DBRowModal({mode,row,cols,onSave,onClose}){
+            const [form,setForm]=useState({...row});const [img,setImg]=useState(null);const fileRef=useRef();
+            const inp="border border-gray-300 rounded px-2 py-1.5 w-full text-sm outline-none focus:ring-2 bg-white";
+            useEffect(()=>{if(row.hasImage&&row.id){window.storage.get(`brix_img_${row.id}`).then(r=>{if(r)setImg(r.value);}).catch(()=>{});}},[]);
+            const handleFile=e=>{const f=e.target.files[0];if(!f)return;compressImage(f,b64=>{setImg(b64);setForm(fm=>({...fm,hasImage:true}));});};
+            const handleSave=async()=>{
+                const saved={...form,id:form.id||`db_${Date.now()}`};
+                if(img&&saved.hasImage){try{await window.storage.set(`brix_img_${saved.id}`,img);}catch{}}
+                else if(!saved.hasImage){try{await window.storage.delete(`brix_img_${saved.id}`);}catch{}}
+                onSave(saved);
+            };
+            return(<div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+                <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 max-h-screen overflow-y-auto">
+                    <h3 className="text-base font-bold text-gray-900 mb-4">{mode==="new"?"Nuevo Calzado de Catálogo":"Editar Ficha de Catálogo"}</h3>
+                    <div className="flex items-start gap-4 mb-5 p-3 bg-gray-50 rounded-xl border">
+                        <div onClick={()=>fileRef.current?.click()} className="cursor-pointer flex-shrink-0 group relative">
+                            {img?<img src={img} className="w-28 h-28 object-contain rounded-xl border border-gray-200 bg-white" alt=""/>
+                                :<div className="w-28 h-28 bg-white rounded-xl border-2 border-dashed border-gray-300 flex flex-col items-center justify-center gap-1"><span className="text-3xl">📷</span><span className="text-xs text-gray-400 font-medium">Subir Imagen</span></div>}
+                            <div className="absolute inset-0 rounded-xl bg-black bg-opacity-0 group-hover:bg-opacity-30 flex items-center justify-center transition-all"><span className="opacity-0 group-hover:opacity-100 text-white text-2xl">{img?"🔄":"📷"}</span></div>
+                        </div>
+                        <div className="flex flex-col gap-2 pt-1">
+                            <p className="text-xs font-bold text-gray-600 tracking-wider">FOTO DEL MODELO</p>
+                            <button onClick={()=>fileRef.current?.click()} className="text-xs px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 shadow-sm font-medium">Cambiar Archivo</button>
+                            {img&&<button onClick={()=>{setImg(null);setForm(f=>({...f,hasImage:false}));}} className="text-xs px-3 py-2 rounded-lg border border-red-200 bg-red-50 text-red-600 font-medium">Quitar Imagen</button>}
+                            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFile}/>
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 mb-4">
+                        {cols.map(col=>(<div key={col.key}><label className="text-xs text-gray-500 mb-1 block font-semibold">{col.label}</label>
+                            <input value={form[col.key]||""} onChange={e=>setForm({...form,[col.key]:e.target.value})} className={inp} placeholder={col.label}/></div>))}
+                    </div>
+                    <div className="flex gap-3 justify-end border-t pt-4">
+                        <button onClick={onClose} className="px-4 py-2 text-sm border border-gray-200 rounded-lg text-gray-600">Cancelar</button>
+                        <button onClick={handleSave} className="px-5 py-2 text-sm text-white rounded-lg font-bold" style={{background:NAV}}>Guardar Cambios</button>
+                    </div>
+                </div>
+            </div>);
+        }
+
+        function PedidoModal({mode,row,db,onSave,onClose}){
+            const [form,setForm]=useState({...row});
+            const [colorOpts,setColorOpts]=useState([]);
+            const [prevImg,setPrevImg]=useState(null);
+            const inp="border border-gray-300 rounded px-2 py-1.5 w-full text-sm outline-none focus:ring-2 bg-white";
+            const modeloSug=[...new Set(db.map(r=>r.modelo).filter(Boolean))].sort();
+
+            useEffect(()=>{
+                if(form.modelo){
+                    const rows=db.filter(r=>r.modelo===form.modelo);
+                    setColorOpts(rows);
+                }
+            },[form.modelo]);
+
+            const pickModelo=name=>{
+                const rows=db.filter(r=>r.modelo===name);
+                setColorOpts(rows);
+                setForm(f=>({...f,modelo:name,color:"",cod:"",talla:"",dbRowId:""}));
+                setPrevImg(null);
+                if(rows.length===1)pickColor(rows[0],form);
+            };
+
+            const pickColor=async(dbRow,base)=>{
+                const f=base||form;
+                setForm({...f,color:dbRow.color,cod:dbRow.codigo,talla:dbRow.talla,dbRowId:dbRow.id});
+                if(dbRow.hasImage){
+                    try{const r=await window.storage.get(`brix_img_${dbRow.id}`);setPrevImg(r?r.value:null);}catch{setPrevImg(null);}
+                }else setPrevImg(null);
+            };
+
+            const handleDateChange=d=>{setForm(f=>({...f,fecha:d,sem:getWeek(d)||""}));};
+            const handleDocChange=v=>{
+                const doc=+v||0;
+                setForm(f=>({...f,doc:v,pares:doc>0?String(doc*12):""}));
+            };
+
+            return(<div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+                <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl p-6 max-h-[92vh] overflow-y-auto">
+                    <h3 className="text-base font-bold text-gray-900 mb-1">{mode==="new"?"Ingresar Nuevo Pedido":"Modificar Pedido"}</h3>
+                    <p className="text-xs text-gray-400 mb-4">Elige un modelo para jalar automáticamente los datos registrados del catálogo.</p>
+
+                    <div className="grid grid-cols-3 gap-3 mb-3">
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Fecha de Pedido</label>
+                            <input type="date" value={form.fecha} onChange={e=>handleDateChange(e.target.value)} className={inp}/></div>
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Semana de Producción</label>
+                            <input value={form.sem||getWeek(form.fecha)||""} readOnly className={`${inp} bg-gray-50 font-black text-center`} style={{color:NAV}}/></div>
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Cliente / Distribuidor</label>
+                            <input value={form.cliente} onChange={e=>setForm({...form,cliente:e.target.value})} className={inp} placeholder="Nombre o Razón Social"/></div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 mb-3">
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Modelo de Calzado</label>
+                            <ModeloAC value={form.modelo} onChange={v=>setForm({...form,modelo:v})} suggestions={modeloSug} onSelect={pickModelo}/></div>
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Color Variante</label>
+                        {colorOpts.length>0
+                            ?<select value={form.color} onChange={e=>{const r=colorOpts.find(x=>x.color===e.target.value);if(r)pickColor(r);}} className={inp}>
+                                <option value="">-- Elige un color --</option>
+                                {colorOpts.map((r,i)=><option key={i} value={r.color}>{r.color} — {r.codigo}</option>)}
+                            </select>
+                            :<input value={form.color} onChange={e=>setForm({...form,color:e.target.value})} className={inp} placeholder="Especificar Color"/>}
+                        </div>
+                    </div>
+
+                    {prevImg&&(<div className="mb-3 p-3 bg-blue-50 rounded-xl flex items-center gap-4 border border-blue-100 animate-fade-in">
+                        <img src={prevImg} className="w-16 h-16 object-contain rounded-lg bg-white border border-blue-200" alt=""/>
+                        <div><p className="text-xs font-bold text-blue-800">{form.modelo}</p>
+                            <p className="text-xs text-blue-600">{form.color}</p>
+                            <p className="text-xs font-mono text-blue-400">{form.cod}</p></div>
+                    </div>)}
+
+                    <div className="grid grid-cols-4 gap-3 mb-3">
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Código SKU</label>
+                            <input value={form.cod} onChange={e=>setForm({...form,cod:e.target.value})} className={`${inp} font-mono`} placeholder="Código"/></div>
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Curva Tallas</label>
+                            <input value={form.talla} onChange={e=>setForm({...form,talla:e.target.value})} className={inp} placeholder="Ej: 39/42"/></div>
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">DOCENAS (DOC)</label>
+                            <input type="number" value={form.doc} onChange={e=>handleDocChange(e.target.value)} className={`${inp} font-black text-center text-red-600 text-lg`} placeholder="0"/></div>
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">PARES TOTALES</label>
+                            <input type="number" value={form.pares} onChange={e=>setForm({...form,pares:e.target.value})} className={`${inp} font-bold text-center bg-gray-50 text-blue-900`} placeholder="Pares"/></div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 mb-5">
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Estado de Producción</label>
+                            <select value={form.estado} onChange={e=>setForm({...form,estado:e.target.value})} className={inp}>
+                                {["Pendiente","En proceso","Completado","Cancelado"].map(s=><option key={s}>{s}</option>)}
+                            </select></div>
+                        <div><label className="text-xs text-gray-500 mb-1 block font-semibold">Notas / Observaciones</label>
+                            <input value={form.observaciones||""} onChange={e=>setForm({...form,observaciones:e.target.value})} className={inp} placeholder="Detalles de empaque o suelas"/></div>
+                    </div>
+
+                    <div className="flex gap-3 justify-end border-t pt-4">
+                        <button onClick={onClose} className="px-4 py-2 text-sm border border-gray-200 rounded-lg text-gray-600">Cancelar</button>
+                        <button onClick={()=>{if(!form.modelo.trim()){alert("Por favor ingresa un modelo");return;}onSave({...form,sem:form.sem||getWeek(form.fecha)||"",id:form.id||`ped_${Date.now()}`});}}
+                            className="px-6 py-2 text-sm text-white rounded-lg font-bold shadow-sm" style={{background:NAV}}>Confirmar Pedido</button>
+                    </div>
+                </div>
+            </div>);
+        }
+
+        function Analisis({pedidos}){
+            const byModelo=pedidos.reduce((a,p)=>{const m=p.modelo||"—";a[m]=(a[m]||{doc:0,pares:0,cnt:0});a[m].doc+=(+p.doc||0);a[m].pares+=(+p.pares||0);a[m].cnt++;return a;},{});
+            const bySem=pedidos.reduce((a,p)=>{const s=`S.${p.sem||"—"}`;a[s]=(a[s]||{doc:0,pares:0,cnt:0});a[s].doc+=(+p.doc||0);a[s].pares+=(+p.pares||0);a[s].cnt++;return a;},{});
+            const mEntries=Object.entries(byModelo).sort((a,b)=>b[1].doc-a[1].doc).slice(0,15);
+            const sEntries=Object.entries(bySem).sort((a,b)=>a[0].localeCompare(b[0]));
+            const maxDoc=Math.max(...mEntries.map(e=>e[1].doc),1);
+            const maxSem=Math.max(...sEntries.map(e=>e[1].doc),1);
+            const totalDoc=pedidos.reduce((s,p)=>s+(+p.doc||0),0);
+            const totalPares=pedidos.reduce((s,p)=>s+(+p.pares||0),0);
+
+            return(<div>
+                <div className="grid grid-cols-3 gap-3 mb-5">
+                    {[{l:"Fichas de Pedidos",v:pedidos.length,ic:"📋"},{l:"Volumen Total Docenas",v:totalDoc,ic:"📦"},{l:"Volumen Total Pares",v:totalPares,ic:"👟"}].map(c=>(
+                        <div key={c.l} className="bg-white rounded-xl p-4 shadow-sm border border-gray-100 text-center">
+                            <p className="text-2xl mb-1">{c.ic}</p><p className="text-2xl font-black text-gray-800">{c.v}</p>
+                            <p className="text-xs text-gray-500 font-bold uppercase tracking-wider mt-1">{c.l}</p>
+                        </div>
+                    ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+                        <h3 className="text-sm font-bold mb-3" style={{color:NAV}}>📊 Ranking de Modelos por Volumen (Docenas)</h3>
+                        <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                            {mEntries.map(([m,v])=>(
+                                <div key={m}>
+                                    <div className="flex justify-between text-xs mb-0.5">
+                                        <span className="font-bold text-gray-700 truncate max-w-44">{m}</span>
+                                        <span className="font-black text-red-600 ml-2">{v.doc} doc / {v.pares} par</span>
+                                    </div>
+                                    <div className="h-2.5 bg-gray-100 rounded-full overflow-hidden">
+                                        <div className="h-full rounded-full transition-all" style={{width:`${(v.doc/maxDoc)*100}%`,background:NAV}}/>
+                                    </div>
+                                </div>
+                            ))}
+                            {mEntries.length===0&&<p className="text-xs text-gray-400 text-center py-4">Falta registrar pedidos</p>}
+                        </div>
+                    </div>
+
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+                        <h3 className="text-sm font-bold mb-3" style={{color:NAV}}>📅 Carga de Producción por Semana</h3>
+                        <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                            {sEntries.map(([s,v])=>(
+                                <div key={s}>
+                                    <div className="flex justify-between text-xs mb-0.5">
+                                        <span className="font-black" style={{color:NAV}}>{s}</span>
+                                        <span className="font-black text-red-600">{v.doc} doc · {v.cnt} ped.</span>
+                                    </div>
+                                    <div className="h-2.5 bg-gray-100 rounded-full overflow-hidden">
+                                        <div className="h-full rounded-full bg-blue-500 transition-all" style={{width:`${(v.doc/maxSem)*100}%`}}/>
+                                    </div>
+                                </div>
+                            ))}
+                            {sEntries.length===0&&<p className="text-xs text-gray-400 text-center py-4">Falta registrar pedidos</p>}
+                        </div>
+                    </div>
+                </div>
+            </div>);
+        }
+
+        function CTooltip({active,payload,label,suffix=""}){
+            if(!active||!payload||!payload.length)return null;
+            return(<div className="bg-white border border-gray-200 rounded-lg shadow-lg px-3 py-2 text-xs">
+                <p className="font-bold text-gray-700 mb-0.5">{label}</p>
+                <p style={{color:NAV}} className="font-black">{payload[0].value}{suffix}</p>
+            </div>);
+        }
+
+        function Dashboard({pedidos,db,onNuevo,onVerTodos,onEditarPedido,onCatalogo,onExport,onTriggerImport}){
+            const today = new Date().toISOString().split("T")[0];
+            const curWeek = getWeek(today);
+
+            const totalDoc = pedidos.reduce((s,p)=>s+(+p.doc||0),0);
+            const totalPares = pedidos.reduce((s,p)=>s+(+p.pares||0),0);
+            const pedidosHoy = pedidos.filter(p=>p.fecha===today);
+            const docHoy = pedidosHoy.reduce((s,p)=>s+(+p.doc||0),0);
+            const pedidosSemana = pedidos.filter(p=>String(p.sem)===String(curWeek));
+            const docSemana = pedidosSemana.reduce((s,p)=>s+(+p.doc||0),0);
+
+            const dayLabels = ["dom","lun","mar","mié","jue","vie","sáb"];
+            const last7 = [...Array(7)].map((_,i)=>{
+                const d = new Date(); d.setDate(d.getDate()-(6-i));
+                const key = d.toISOString().split("T")[0];
+                const doc = pedidos.filter(p=>p.fecha===key).reduce((s,p)=>s+(+p.doc||0),0);
+                return {dia:dayLabels[d.getDay()],docenas:doc};
+            });
+
+            const byModelo = pedidos.reduce((a,p)=>{const m=p.modelo||"—";a[m]=(a[m]||0)+(+p.doc||0);return a;},{});
+            const topModelos = Object.entries(byModelo).sort((a,b)=>b[1]-a[1]).slice(0,6)
+                .map(([modelo,docenas])=>({modelo:modelo.length>13?modelo.slice(0,13)+"…":modelo,docenas}));
+
+            const recientes = [...pedidos].sort((a,b)=>(b.fecha+b.id).localeCompare(a.fecha+a.id)).slice(0,6);
+
+            const cards = [
+                {l:"Pedidos Totales",v:pedidos.length,ic:"📋",bg:NAV,tx:"#fff"},
+                {l:"Total Docenas",v:totalDoc,ic:"📦",bg:"#0f766e",tx:"#fff"},
+                {l:"Total Pares",v:totalPares,ic:"👟",bg:"#1e40af",tx:"#fff"},
+                {l:`Docenas Hoy (${pedidosHoy.length} ped)`,v:docHoy,ic:"⚡",bg:"#16a34a",tx:"#fff"},
+            ];
+
+            return(<div>
+                {/* Herramientas de Backup Portátil */}
+                <div className="mb-4 bg-blue-50 border border-blue-200 rounded-xl p-3 flex flex-wrap justify-between items-center gap-2 text-xs">
+                    <div className="text-blue-800 font-medium">
+                        <strong>💾 Sincronización Portátil:</strong> Descarga tus datos en tu vieja app e impórtalos aquí para no perder nada.
+                    </div>
+                    <div className="flex gap-2">
+                        <button onClick={onExport} className="bg-white border border-blue-300 text-blue-700 px-3 py-1.5 rounded-lg font-bold shadow-sm hover:bg-blue-100 transition">📥 Descargar Copia de Seguridad</button>
+                        <button onClick={onTriggerImport} className="bg-blue-600 text-white px-3 py-1.5 rounded-lg font-bold shadow-sm hover:bg-blue-700 transition">📤 Subir Copia de Seguridad</button>
+                    </div>
+                </div>
+
+                <div className="flex justify-between items-center mb-4">
+                    <div>
+                        <h2 className="text-lg font-bold text-gray-800">Panel de Control de Fábrica</h2>
+                        <p className="text-xs text-gray-400">Progreso Semana {curWeek} · <span className="font-bold text-blue-900">{docSemana} doc</span> planificadas en taller</p>
+                    </div>
+                    <div className="flex gap-2">
+                        <button onClick={onCatalogo} className="text-sm px-4 py-2 rounded-lg font-bold border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 shadow-sm">🖼️ Catálogo Técnico</button>
+                        <button onClick={onNuevo} className="text-white text-sm px-4 py-2 rounded-lg font-bold bg-green-600 hover:bg-green-700 shadow-sm">+ Nuevo Pedido</button>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-3 mb-5">
+                    {cards.map(c=>(
+                        <div key={c.l} className="rounded-xl p-4 text-center shadow-sm" style={{background:c.bg,color:c.tx}}>
+                            <p className="text-2xl mb-1">{c.ic}</p>
+                            <p className="text-3xl font-black tracking-tight">{c.v}</p>
+                            <p className="text-xs font-bold mt-1 opacity-80 uppercase tracking-wider">{c.l}</p>
+                        </div>
+                    ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 mb-5">
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+                        <h3 className="text-sm font-bold mb-2" style={{color:NAV}}>📈 Actividad (Últimos 7 Días)</h3>
+                        <div style={{width:"100%",height:200}}>
+                            <ResponsiveContainer>
+                                <AreaChart data={last7} margin={{top:5,right:10,left:-15,bottom:0}}>
+                                    <defs>
+                                        <linearGradient id="docGrad" x1="0" y1="0" x2="0" y2="1">
+                                            <stop offset="5%" stopColor={NAV} stopOpacity={0.35}/>
+                                            <stop offset="95%" stopColor={NAV} stopOpacity={0}/>
+                                        </linearGradient>
+                                    </defs>
+                                    <CartesianGrid strokeDasharray="3 3" vertical={false}/>
+                                    <XAxis dataKey="dia" tick={{fontSize:11}} axisLine={false} tickLine={false}/>
+                                    <YAxis tick={{fontSize:11}} axisLine={false} tickLine={false} allowDecimals={false}/>
+                                    <Tooltip content={<CTooltip suffix=" doc"/>}/>
+                                    <Area type="monotone" dataKey="docenas" stroke={NAV} strokeWidth={2.5} fill="url(#docGrad)"/>
+                                </AreaChart>
+                            </ResponsiveContainer>
+                        </div>
+                    </div>
+
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+                        <h3 className="text-sm font-bold mb-2" style={{color:NAV}}>🏆 Modelos Más Solicitados</h3>
+                        <div style={{width:"100%",height:200}}>
+                            <ResponsiveContainer>
+                                <BarChart data={topModelos} layout="vertical" margin={{top:5,right:20,left:0,bottom:0}}>
+                                    <CartesianGrid strokeDasharray="3 3" horizontal={false}/>
+                                    <XAxis type="number" tick={{fontSize:11}} axisLine={false} tickLine={false} allowDecimals={false}/>
+                                    <YAxis type="category" dataKey="modelo" tick={{fontSize:11}} axisLine={false} tickLine={false} width={90}/>
+                                    <Tooltip content={<CTooltip suffix=" doc"/>}/>
+                                    <Bar dataKey="docenas" fill={NAV} radius={[0,6,6,0]} barSize={16}/>
+                                </BarChart>
+                            </ResponsiveContainer>
+                            {topModelos.length===0&&<p className="text-xs text-gray-400 text-center pt-8">No hay registros aún</p>}
+                        </div>
+                    </div>
+                </div>
+
+                <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                    <div className="flex justify-between items-center px-4 py-3 border-b bg-gray-50">
+                        <h3 className="text-sm font-bold" style={{color:NAV}}>⏱️ Últimos Pedidos Entrados a Taller</h3>
+                        <button onClick={onVerTodos} className="text-xs font-bold text-blue-600 hover:underline">Ver Historial Completo →</button>
+                    </div>
+                    {recientes.length===0?<p className="text-gray-400 text-xs text-center py-8">Registra un pedido para empezar el control en tiempo real.</p>
+                        :recientes.map(p=>{
+                            const dbRow = p.dbRowId ? db.find(r=>r.id===p.dbRowId) : null;
+                            return(<div key={p.id} onClick={()=>onEditarPedido(p)} className="flex items-center gap-3 px-4 py-2.5 border-b last:border-0 cursor-pointer hover:bg-blue-50 transition-colors">
+                                {dbRow ? <ImgBox rowId={dbRow.id} hasImage={dbRow.hasImage} size={36}/>
+                                    : <div className="w-9 h-9 bg-gray-100 rounded flex items-center justify-center text-gray-300 flex-shrink-0 border">👟</div>}
+                                <div className="flex-1 min-w-0">
+                                    <p className="text-sm font-bold text-gray-800 truncate">{p.modelo} <span className="text-gray-400 font-medium">— {p.color}</span></p>
+                                    <p className="text-xs text-gray-500">{fmtD(p.fecha)} · Semana {p.sem} {p.cliente?`· Cliente: ${p.cliente}`:""}</p>
+                                </div>
+                                <div className="text-right flex-shrink-0">
+                                    <p><span className="text-red-600 font-black text-lg">{p.doc||"—"}</span><span className="text-xs text-gray-400 font-bold ml-0.5">DOC</span></p>
+                                </div>
+                                <div className="w-28 text-center flex-shrink-0"><Badge estado={p.estado}/></div>
+                            </div>);
+                        })}
+                </div>
+            </div>);
+        }
+
+        function App(){
+            const [view, setView] = useState("dashboard"); 
+            const [pedidos, setPedidos] = useState([]);
+            const [db, setDb] = useState([]);
+            const [dbCols] = useState(DEF_COLS);
+            const [loading, setLoading] = useState(true);
+            const [toast, setToast] = useState(null);
+            const [confirmDel, setConfirmDel] = useState(null);
+            const [menuOpen, setMenuOpen] = useState(false);
+            const [dbModal, setDbModal] = useState(null);
+            const [confirmResetDB, setConfirmResetDB] = useState(false);
+            const [catFilter, setCatFilter] = useState({q:"", tipo:"", talla:""});
+            const [catImgs, setCatImgs] = useState({});
+            const [pedModal, setPedModal] = useState(null);
+            const [pedSub, setPedSub] = useState("list");
+            const [pedFilter, setPedFilter] = useState({q:"", sem:"", cliente:""});
+            const [pedSortCol, setPedSortCol] = useState("fecha");
+            const [pedSortDir, setPedSortDir] = useState("desc");
+            const menuRef = useRef();
+            const quickFileRef = useRef();
+            const importFileRef = useRef();
+            const [quickRowId, setQuickRowId] = useState(null);
+
+            useEffect(()=>{
+                (async()=>{
+                    try{
+                        const [p, d] = await Promise.all([
+                            window.storage.get("brix_ped_v1").catch(()=>null),
+                            window.storage.get("brix_db_v2").catch(()=>null),
+                        ]);
+                        if(p) setPedidos(JSON.parse(p.value));
+                        setDb(d ? JSON.parse(d.value) : SEED_DB);
+                    }catch{}
+                    setLoading(false);
+                })();
+            },[]);
+
+            useEffect(()=>{const h=e=>{if(menuRef.current&&!menuRef.current.contains(e.target))setMenuOpen(false);};document.addEventListener("mousedown",h);return()=>document.removeEventListener("mousedown",h);},[]);
+
+            useEffect(()=>{
+                if(view!=="catalog")return;
+                const toLoad = db.filter(r=>r.hasImage&&!catImgs[r.id]).slice(0,80);
+                if(!toLoad.length)return;
+                let i=0;const next=async()=>{if(i>=toLoad.length)return;const row=toLoad[i++];try{const r=await window.storage.get(`brix_img_${row.id}`);if(r)setCatImgs(c=>({...c,[row.id]:r.value}));}catch{}setTimeout(next,40);};next();
+            },[view,db]);
+
+            const toast$=(msg,type="ok")=>{setToast({msg,type});setTimeout(()=>setToast(null),2800);};
+            const savePedidos=async l=>{setPedidos(l);try{await window.storage.set("brix_ped_v1",JSON.stringify(l));}catch{}};
+            const saveDb=async l=>{setDb(l);try{await window.storage.set("brix_db_v2",JSON.stringify(l));}catch{}};
+
+            const handleQuickImg=e=>{
+                const f=e.target.files[0];if(!f||!quickRowId)return;
+                compressImage(f,async b64=>{
+                    try{await window.storage.set(`brix_img_${quickRowId}`,b64);}catch{}
+                    const upd = db.map(r=>r.id===quickRowId?{...r,hasImage:true}:r);
+                    await saveDb(upd);setCatImgs(c=>({...c,[quickRowId]:b64}));
+                    setQuickRowId(null);toast$("Foto enlazada con éxito ✓");
+                });
+                e.target.value="";
+            };
+            const triggerQuickImg=rowId=>{setQuickRowId(rowId);quickFileRef.current?.click();};
+
+            const uniqDb=k=>[...new Set(db.map(r=>r[k]).filter(Boolean))].sort();
+
+            const handleSavePed=async row=>{
+                let upd;
+                if(pedModal.mode==="new"){upd=[...pedidos,row];toast$("Pedido creado correctamente ✓");}
+                else{upd=pedidos.map(p=>p.id===row.id?row:p);toast$("Pedido guardado ✓");}
+                await savePedidos(upd);setPedModal(null);
+            };
+            const handleDeletePed=async id=>{
+                await savePedidos(pedidos.filter(p=>p.id!==id));toast("Ficha de pedido archivada/eliminada","err");setConfirmDel(null);
+            };
+
+            const exportBackup = () => {
+                try {
+                    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({ pedidos, db }));
+                    const downloadAnchor = document.createElement('a');
+                    downloadAnchor.setAttribute("href", dataStr);
+                    downloadAnchor.setAttribute("download", `backup_fabrica_calzado_${new Date().toISOString().split('T')[0]}.json`);
+                    document.body.appendChild(downloadAnchor);
+                    downloadAnchor.click();
+                    downloadAnchor.remove();
+                    toast$("Copia de seguridad descargada ✓");
+                } catch {
+                    toast$("Error al exportar", "err");
+                }
+            };
+
+            const importBackup = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = async (evt) => {
+                    try {
+                        const data = JSON.parse(evt.target.result);
+                        if (data.pedidos) { setPedidos(data.pedidos); await window.storage.set("brix_ped_v1", JSON.stringify(data.pedidos)); }
+                        if (data.db) { setDb(data.db); await window.storage.set("brix_db_v2", JSON.stringify(data.db)); }
+                        toast$("¡Datos sincronizados con éxito! ✓");
+                    } catch {
+                        toast$("Archivo de backup inválido", "err");
+                    }
+                };
+                reader.readAsText(file);
+                e.target.value = "";
+            };
+
+            const pedFiltered = pedidos.filter(p=>{
+                const q = pedFilter.q.toLowerCase();
+                const hit = !q || p.modelo?.toLowerCase().includes(q) || p.color?.toLowerCase().includes(q) || p.cod?.toLowerCase().includes(q) || p.cliente?.toLowerCase().includes(q);
+                const semOk = !pedFilter.sem || String(p.sem)===pedFilter.sem;
+                const cliOk = !pedFilter.cliente || p.cliente?.toLowerCase().includes(pedFilter.cliente.toLowerCase());
+                return hit&&semOk&&cliOk;
+            }).sort((a,b)=>{
+                const av = a[pedSortCol]||"", bv = b[pedSortCol]||"";
+                if(pedSortCol==="doc"||pedSortCol==="pares"){return pedSortDir==="asc"?(+av)-(+bv):(+bv)-(+av);}
+                return pedSortDir==="asc"?av.toString().localeCompare(bv.toString()):bv.toString().localeCompare(av.toString());
+            });
+
+            const totalDoc = pedFiltered.reduce((s,p)=>s+(+p.doc||0),0);
+            const totalPares = pedFiltered.reduce((s,p)=>s+(+p.pares||0),0);
+
+            const SortTh=({col,label,align="left"})=>(
+                <th onClick={()=>{if(pedSortCol===col)setPedSortDir(d=>d==="asc"?"desc":"asc");else {setPedSortCol(col);setPedSortDir("asc");}}}
+                    className={`px-2 py-2 text-${align} font-bold text-xs cursor-pointer hover:bg-blue-100 select-none whitespace-nowrap`} style={{color:NAV}}>
+                    {label}{pedSortCol===col?<span className="ml-1">{pedSortDir==="asc"?"▲":"▼"}</span>:<span className="ml-1 opacity-30">↕</span>}
+                </th>
+            );
+
+            const catFiltered = db.filter(r=>(!catFilter.q||r.modelo?.toLowerCase().includes(catFilter.q.toLowerCase())||r.codigo?.toLowerCase().includes(catFilter.q.toLowerCase())||r.color?.toLowerCase().includes(catFilter.q.toLowerCase()))&&(!catFilter.tipo||r.tipo===catFilter.tipo)&&(!catFilter.talla||r.talla===catFilter.talla));
+            const printCatalog=()=>{document.body.classList.add("printing-catalog");window.print();setTimeout(()=>document.body.classList.remove("printing-catalog"),2000);};
+
+            if(loading)return <div className="flex items-center justify-center h-screen text-gray-500 font-bold">Iniciando Servidor Local de Datos...</div>;
+
+            return(<>
+                <input ref={quickFileRef} type="file" accept="image/*" className="hidden" onChange={handleQuickImg}/>
+                <input ref={importFileRef} type="file" accept=".json" className="hidden" onChange={importBackup}/>
+
+                <div className="min-h-screen bg-gray-100" style={{fontFamily:"system-ui,sans-serif"}}>
+                    {toast&&<div className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg text-sm font-bold no-print ${toast.type==="err"?"bg-red-600 text-white":"bg-gray-900 text-white"}`}>{toast.msg}</div>}
+
+                    <header className="no-print sticky top-0 z-40 shadow text-white px-4 py-2.5 flex items-center justify-between" style={{background:NAV}}>
+                        <div className="flex items-center gap-2">
+                            <div ref={menuRef} className="relative">
+                                <button onClick={()=>setMenuOpen(!menuOpen)} className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white hover:bg-opacity-20 transition">
+                                    <div className="w-7 h-7 bg-white rounded-md flex items-center justify-center flex-shrink-0 shadow-sm">
+                                        <span className="font-black text-sm" style={{color:NAV}}>C</span>
+                                    </div>
+                                    <div className="flex flex-col gap-[3px]">
+                                        <div className="w-4 h-[2px] bg-white rounded-full"/><div className="w-4 h-[2px] bg-white rounded-full"/><div className="w-4 h-[2px] bg-white rounded-full"/>
+                                    </div>
+                                </button>
+                                {menuOpen&&(<div className="absolute left-0 top-full mt-2 bg-white rounded-2xl shadow-2xl border border-gray-100 z-50 min-w-56 overflow-hidden animate-fade-in">
+                                    <div className="px-4 py-2 text-xs font-bold text-gray-400 uppercase tracking-wider border-b bg-gray-50">Menú Operaciones</div>
+                                    <button onClick={()=>{setView("catalog");setMenuOpen(false);}} className={`w-full text-left px-4 py-3 text-sm font-bold hover:bg-blue-50 flex items-center gap-3 transition-colors ${view==="catalog"?"bg-blue-50":""}`} style={{color:NAV}}>
+                                        <span className="text-base">🖼️</span>Fichas / Catálogo Básicos
+                                    </button>
+                                </div>)}
+                            </div>
+                            <div><p className="font-black text-sm tracking-wide leading-tight">CALZADO GESTIÓN</p><p className="text-xs opacity-60 font-bold leading-tight">Control Integral de Fábrica</p></div>
+                        </div>
+                        <nav className="flex gap-1 text-xs font-bold">
+                            {[["dashboard","Dashboard General"],["pedidos","Pedidos Diarios"]].map(([v,l])=>(
+                                <button key={v} onClick={()=>setView(v)} className={`px-3 py-1.5 rounded-lg transition ${view===v?"bg-white shadow-sm":"opacity-75 hover:opacity-100"}`} style={view===v?{color:NAV}:{}}>{l}</button>
+                            ))}
+                        </nav>
+                    </header>
+
+                    <main className="max-w-6xl mx-auto px-4 py-5">
+                        {view === "dashboard" && (
+                            <Dashboard
+                                pedidos={pedidos}
+                                db={db}
+                                onNuevo={()=>setPedModal({mode:"new",row:{...EMPTY_PED,fecha:new Date().toISOString().split("T")[0]}})}
+                                onVerTodos={()=>setView("pedidos")}
+                                onEditarPedido={p=>setPedModal({mode:"edit",row:{...p}})}
+                                onCatalogo={()=>setView("catalog")}
+                                onExport={exportBackup}
+                                onTriggerImport={()=>importFileRef.current?.click()}
+                            />
+                        )}
+
+                        {view === "pedidos" && (<div>
+                            <div className="flex justify-between items-center mb-3">
+                                <div>
+                                    <h2 className="text-lg font-bold text-gray-800">Módulo de Pedidos Diarios</h2>
+                                    <p className="text-xs text-gray-400">Total Filtrado: {pedFiltered.length} fichas · <span className="text-red-600 font-black">{totalDoc} doc</span> · <span className="font-bold text-gray-600">{totalPares} pares</span></p>
+                                </div>
+                                <div className="flex gap-2">
+                                    <button onClick={()=>setPedSub(pedSub==="list"?"analisis":"list")}
+                                        className={`text-sm px-4 py-2 rounded-lg font-bold border transition-all ${pedSub==="analisis"?"text-white border-transparent shadow-inner":"border-gray-300 text-gray-700 bg-white hover:bg-gray-50 shadow-sm"}`}
+                                        style={pedSub==="analisis"?{background:NAV}:{}}>
+                                        {pedSub==="analisis"?"📋 Vista Lista":"📊 Métricas"}
+                                    </button>
+                                    <button onClick={()=>setPedModal({mode:"new",row:{...EMPTY_PED,fecha:new Date().toISOString().split("T")[0]}})}
+                                        className="text-white text-sm px-4 py-2 rounded-lg font-bold bg-green-600 shadow-sm hover:bg-green-700">+ Ingresar Pedido</button>
+                                </div>
+                            </div>
+
+                            {pedSub === "analisis"
+                                ? <Analisis pedidos={pedFiltered}/>
+                                : (<div>
+                                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-3 mb-3">
+                                        <div className="grid grid-cols-4 gap-2">
+                                            <input value={pedFilter.q} onChange={e=>setPedFilter({...pedFilter,q:e.target.value})} placeholder="Buscar por modelo, color, código o cliente..." className="col-span-2 border border-gray-200 rounded-lg px-3 py-1.5 text-sm outline-none focus:ring-2 bg-gray-50 focus:bg-white"/>
+                                            <input value={pedFilter.sem} onChange={e=>setPedFilter({...pedFilter,sem:e.target.value})} placeholder="Filtrar por Semana (ej: 24)" className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm outline-none focus:ring-2 bg-gray-50 focus:bg-white"/>
+                                            <input value={pedFilter.cliente} onChange={e=>setPedFilter({...pedFilter,cliente:e.target.value})} placeholder="Filtrar Cliente" className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm outline-none focus:ring-2 bg-gray-50 focus:bg-white"/>
+                                        </div>
+                                        {(pedFilter.q || pedFilter.sem || pedFilter.cliente) && (
+                                            <button onClick={()=>setPedFilter({q:"",sem:"",cliente:""})} className="text-xs font-bold text-red-500 mt-2 hover:underline">✕ Resetear Filtros</button>
+                                        )}
+                                    </div>
+
+                                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-x-auto">
+                                        <table className="w-full text-sm">
+                                            <thead><tr style={{background:"#dce8f0"}}>
+                                                <SortTh col="fecha" label="FECHA RECEPCIÓN"/>
+                                                <SortTh col="sem" label="SEM" align="center"/>
+                                                <SortTh col="modelo" label="MODELO ORIGINAL"/>
+                                                <th className="px-2 py-2 text-left font-bold text-xs" style={{color:NAV}}>CÓDIGO</th>
+                                                <th className="px-2 py-2 text-left font-bold text-xs" style={{color:NAV}}>COLOR</th>
+                                                <th className="px-2 py-2 text-center font-bold text-xs" style={{color:NAV}}>FOTO</th>
+                                                <SortTh col="doc" label="DOCENAS" align="center"/>
+                                                <SortTh col="pares" label="PARES TOTAL" align="center"/>
+                                                <th className="px-2 py-2 text-left font-bold text-xs" style={{color:NAV}}>TALLAS</th>
+                                                <th className="px-2 py-2 text-left font-bold text-xs" style={{color:NAV}}>CLIENTE</th>
+                                                <th className="px-2 py-2 text-left font-bold text-xs" style={{color:NAV}}>ESTADO</th>
+                                                <th className="px-2 py-2 text-center font-bold text-xs no-print" style={{color:NAV}}>ACCIONES</th>
+                                            </tr></thead>
+                                            <tbody>
+                                                {pedFiltered.length===0&&<tr><td colSpan={12} className="text-center py-12 text-gray-400 font-medium">No se encontraron hojas de pedido activas.</td></tr>}
+                                                {pedFiltered.map(p=>{
+                                                    const dbRow = p.dbRowId ? db.find(r=>r.id===p.dbRowId) : null;
+                                                    return(<tr key={p.id} className="border-t border-gray-100 hover:bg-blue-50/60 transition-colors">
+                                                        <td className="px-2 py-1.5 text-xs font-medium text-gray-600 whitespace-nowrap">{fmtD(p.fecha)}</td>
+                                                        <td className="px-2 py-1.5 text-center font-black text-xs" style={{color:NAV}}>S.{p.sem}</td>
+                                                        <td className="px-2 py-1.5 font-bold text-gray-900 text-sm max-w-32 truncate" title={p.modelo}>{p.modelo}</td>
+                                                        <td className="px-2 py-1.5 font-mono text-xs text-gray-500">{p.cod}</td>
+                                                        <td className="px-2 py-1.5 text-xs text-gray-600 max-w-28 truncate" title={p.color}>{p.color}</td>
+                                                        <td className="px-2 py-1.5 text-center">
+                                                            {dbRow ? <ImgBox rowId={dbRow.id} hasImage={dbRow.hasImage} size={36}/>
+                                                                : <div className="w-9 h-9 bg-gray-50 rounded flex items-center justify-center mx-auto text-gray-300 border">👟</div>}
+                                                        </td>
+                                                        <td className="px-2 py-1.5 text-center">
+                                                            <span className="text-red-600 font-black text-xl">{p.doc||"—"}</span>
+                                                        </td>
+                                                        <td className="px-2 py-1.5 text-center font-bold text-blue-800">{p.pares||"—"}</td>
+                                                        <td className="px-2 py-1.5 text-xs text-gray-600 font-mono">{p.talla}</td>
+                                                        <td className="px-2 py-1.5 text-xs text-gray-700 max-w-24 truncate font-medium">{p.cliente||"—"}</td>
+                                                        <td className="px-2 py-1.5"><Badge estado={p.estado}/></td>
+                                                        <td className="px-2 py-1.5 no-print">
+                                                            <div className="flex gap-2 justify-center">
+                                                                <button onClick={()=>setPedModal({mode:"edit",row:{...p}})} className="text-xs text-blue-700 hover:scale-110 transition-transform">✏️</button>
+                                                                <button onClick={()=>setConfirmDel({...p,_type:"ped"})} className="text-xs text-red-500 hover:scale-110 transition-transform">🗑️</button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>);
+                                                })}
+                                            </tbody>
+                                            {pedFiltered.length>0&&(<tfoot>
+                                                <tr style={{background:"#f0f7ff"}} className="border-t-2 border-blue-200">
+                                                    <td colSpan={6} className="px-3 py-2 text-xs font-black text-gray-600 text-right uppercase tracking-wider">TOTAL FILTRADO →</td>
+                                                    <td className="px-2 py-2 text-center"><span className="text-red-600 font-black text-xl">{totalDoc}</span></td>
+                                                    <td className="px-2 py-2 text-center font-black text-blue-800 text-base">{totalPares}</td>
+                                                    <td colSpan={4}></td>
+                                                </tr>
+                                            </tfoot>)}
+                                        </table>
+                                    </div>
+                                </div>)
+                            }
+                        </div>)}
+
+                        {view === "catalog" && (<div>
+                            <div className="flex justify-between items-center mb-4">
+                                <div><h2 className="text-lg font-bold text-gray-800">Catálogo Base de Fichas de Calzado</h2>
+                                    <p className="text-xs text-gray-400">{catFiltered.length} variantes cargadas en sistema · {db.filter(r=>r.hasImage).length} con fotografía real en caché.</p></div>
+                                <div className="flex gap-2">
+                                    <button onClick={()=>setConfirmResetDB(true)} className="text-sm px-3 py-2 border border-gray-200 rounded-lg bg-white text-gray-500 hover:bg-gray-50 shadow-sm" title="Reestablecer catálogo de fábrica">🔄 Reset Catálogo</button>
+                                    <button onClick={()=>setDbModal({mode:"new",row:{id:"",codigo:"",modelo:"",color:"",talla:"",tipo:"",linea:"",suela:"",hasImage:false}})} className="text-white text-sm px-4 py-2 rounded-lg font-bold shadow-sm" style={{background:NAV}}>+ Agregar Variante</button>
+                                    <button onClick={printCatalog} className="text-white text-sm px-4 py-2 rounded-lg font-bold shadow-sm" style={{background:NAV}}>🖨️ Imprimir Catálogo</button>
+                                </div>
+                            </div>
+                            <div className="grid grid-cols-4 gap-2 mb-4">
+                                <input value={catFilter.q} onChange={e=>setCatFilter({...catFilter,q:e.target.value})} placeholder="Buscar por modelo, código SKU o color..." className="col-span-2 border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 bg-white shadow-sm"/>
+                                <select value={catFilter.tipo} onChange={e=>setCatFilter({...catFilter,tipo:e.target.value})} className="border border-gray-200 rounded-lg px-2 py-2 text-sm bg-white outline-none shadow-sm font-medium">
+                                    <option value="">-- Todos los perfiles --</option>{uniqDb("tipo").map(v=><option key={v}>{v}</option>)}
+                                </select>
+                                <select value={catFilter.talla} onChange={e=>setCatFilter({...catFilter,talla:e.target.value})} className="border border-gray-200 rounded-lg px-2 py-2 text-sm bg-white outline-none shadow-sm font-medium">
+                                    <option value="">-- Todo rango tallas --</option>{uniqDb("talla").map(v=><option key={v}>{v}</option>)}
+                                </select>
+                            </div>
+                            <div id="cat-print">
+                                <div className="cat-grid grid grid-cols-2 gap-3">
+                                    {catFiltered.slice(0,120).map(row=>{
+                                        const imgSrc = catImgs[row.id];
+                                        return(<div key={row.id} className="cat-card bg-white rounded-xl border border-gray-100 shadow-sm p-3 flex gap-3 hover:shadow-md transition-shadow">
+                                            <div className="flex-shrink-0 relative cursor-pointer group" onClick={()=>triggerQuickImg(row.id)} title="Haz clic para asociar foto">
+                                                {imgSrc ? <img src={imgSrc} className="w-20 h-20 object-contain rounded-lg bg-gray-50 border" alt=""/>
+                                                    : <div className="w-20 h-20 bg-gray-50 rounded-lg border-2 border-dashed border-gray-200 flex flex-col items-center justify-center gap-0.5">
+                                                        <span className="text-2xl opacity-40">📸</span><span className="text-[10px] text-gray-400 font-bold">AÑADIR FOTO</span></div>}
+                                                <div className="absolute inset-0 rounded-lg bg-black bg-opacity-0 group-hover:bg-opacity-40 flex items-center justify-center transition-all">
+                                                    <span className="opacity-0 group-hover:opacity-100 text-white text-sm font-bold">{imgSrc?"CAMBIAR":"SUBIR"}</span></div>
+                                            </div>
+                                            <div className="flex-1 min-w-0">
+                                                <p className="text-[11px] font-bold text-gray-400 font-mono tracking-tight">{row.codigo}</p>
+                                                <p className="text-sm font-black text-gray-900 leading-tight uppercase">{row.modelo}</p>
+                                                <p className="text-xs text-gray-600 mt-0.5 leading-snug line-clamp-2">{row.color}</p>
+                                                <div className="flex gap-1 mt-1.5 flex-wrap">
+                                                    <span className="text-[10px] bg-blue-50 text-blue-700 font-bold px-1.5 py-0.5 rounded border border-blue-100 font-mono">{row.talla}</span>
+                                                    {row.tipo&&<span className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded font-medium">{row.tipo}</span>}
+                                                </div>
+                                            </div>
+                                            <div className="flex flex-col justify-between items-center flex-shrink-0 no-print border-l pl-2 border-gray-100">
+                                                <button onClick={()=>setDbModal({mode:"edit",row:{...row}})} className="text-xs text-blue-600 font-bold hover:underline">Editar</button>
+                                                <button onClick={async()=>{if(confirm("¿Eliminar del catálogo?")) {await saveDb(db.filter(r=>r.id!==row.id));toast$("Eliminado de base base de datos","err");}}} className="text-xs text-red-400 hover:underline">Quitar</button>
+                                            </div>
+                                        </div>);
+                                    })}
+                                </div>
+                                {catFiltered.length>120&&<p className="text-xs text-gray-400 text-center mt-3 font-bold">Mostrando las primeras 120 variantes.</p>}
+                                {catFiltered.length===0&&<div className="text-center py-16 text-gray-400"><p className="text-4xl mb-2">🔍</p><p className="font-medium">No se hallaron coincidencias en el catálogo.</p></div>}
+                            </div>
+                        </div>)}
+                    </main>
+
+                    {/* MODALES FLOTANTES */}
+                    {pedModal&&<PedidoModal mode={pedModal.mode} row={pedModal.row} db={db} onSave={handleSavePed} onClose={()=>setPedModal(null)}/>}
+
+                    {dbModal&&<DBRowModal mode={dbModal.mode} row={dbModal.row} cols={dbCols} onSave={async row=>{
+                        let upd;
+                        if(dbModal.mode === "new"){upd=[...db,{...row,id:`db_${Date.now()}`}];toast$("Modelo anexado al catálogo ✓");}
+                        else{upd=db.map(r=>r.id===row.id?row:r);toast$("Registro de catálogo actualizado ✓");}
+                        await saveDb(upd);setDbModal(null);
+                    }} onClose={()=>setDbModal(null)}/>}
+
+                    {confirmDel&&(<div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4 no-print">
+                        <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 text-center">
+                            <p className="text-3xl mb-2">🗑️</p>
+                            <h3 className="font-bold text-gray-900 mb-1">¿Eliminar Ficha de Pedido?</h3>
+                            <p className="text-xs text-gray-500 mb-5">Esta acción removerá el pedido de {confirmDel.modelo} con fecha {fmtD(confirmDel.fecha)} del historial.</p>
+                            <div className="flex gap-3 justify-center">
+                                <button onClick={()=>setConfirmDel(null)} className="px-5 py-2 text-sm border border-gray-200 rounded-lg text-gray-600 bg-white shadow-sm font-medium">Mantener</button>
+                                <button onClick={()=>handleDeletePed(confirmDel.id)} className="px-5 py-2 text-sm bg-red-600 text-white rounded-lg font-bold shadow-sm hover:bg-red-700">Eliminar Ficha</button>
+                            </div>
+                        </div>
+                    </div>)}
+
+                    {confirmResetDB&&(<div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+                        <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 text-center">
+                            <p className="text-3xl mb-2">⚠️</p><h3 className="font-bold text-gray-900 mb-1">¿Restablecer Catálogo Base?</h3>
+                            <p className="text-xs text-gray-500 mb-5">Se sobreescribirán las variantes actuales y se desvincularán las fotos guardadas en el navegador.</p>
+                            <div className="flex gap-3 justify-center">
+                                <button onClick={()=>setConfirmResetDB(false)} className="px-5 py-2 text-sm border border-gray-200 rounded-lg bg-white text-gray-600 shadow-sm font-medium">Regresar</button>
+                                <button onClick={async()=>{await saveDb(SEED_DB);setCatImgs({});setConfirmResetDB(false);toast$("Catálogo original restaurado ✓");}} className="px-5 py-2 text-sm rounded-lg font-bold text-white shadow-sm" style={{background:NAV}}>Restaurar Todo</button>
+                            </div>
+                        </div>
+                    </div>)}
+                </div>
+            </ animate-fade-in>);
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
